@@ -4,6 +4,8 @@
 
 后端为单文件 Node.js 原生 `http` 服务（无框架、无 `node_modules`），前端为单文件 HTML + Chart.js（CDN 引入）。
 
+![Agent Plan 用量实时监控面板](docs/screenshot.png)
+
 ## 特性
 
 | 能力 | 说明 |
