@@ -1,0 +1,18 @@
+{
+  "pollIntervalMs": 60000,
+  "quietHours": {
+    "enabled": true,
+    "start": 22,
+    "end": 7
+  },
+  "thresholds": {
+    "warn": 80,
+    "critical": 90
+  },
+  "weeklyReset": {
+    "enabled": true,
+    "dayOfWeek": 1,
+    "hour": 0,
+    "minute": 5
+  }
+}

@@ -1,0 +1,1002 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agent Plan 用量监控</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --panel: #1a2028;
+      --panel-2: #222b36;
+      --border: #2d3744;
+      --text: #e6edf3;
+      --muted: #8b98a5;
+      --accent: #4f8cff;
+      --ok: #3fb950;
+      --warn: #d29922;
+      --crit: #f85149;
+      --offline: #6e7681;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+    }
+
+    header {
+      padding: 16px 24px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: flex-start;
+      flex-wrap: nowrap;
+      gap: 12px;
+      overflow: hidden;
+    }
+
+    header h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 600;
+      flex-shrink: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    header .pill,
+    header button {
+      flex-shrink: 0;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 12px;
+      background: var(--panel-2);
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--offline);
+    }
+
+    .dot.online {
+      background: var(--ok);
+      box-shadow: 0 0 8px var(--ok);
+    }
+
+    .dot.offline {
+      background: var(--crit);
+    }
+
+    .dot.stale {
+      background: var(--warn);
+    }
+
+    .dot.quiet {
+      background: var(--accent);
+      box-shadow: 0 0 8px var(--accent);
+    }
+
+    @keyframes spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    /* 手动刷新模态：正方形居中弹窗，内含圆形 spinner，刷新完关闭 */
+    .refresh-modal {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.55);
+      z-index: 9999;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .refresh-modal.show {
+      display: flex;
+    }
+
+    .refresh-modal .box {
+      width: clamp(120px, 22vw, 180px);
+      height: clamp(120px, 22vw, 180px);
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+    }
+
+    .refresh-modal .ring {
+      width: 48px;
+      height: 48px;
+      border: 4px solid rgba(79, 140, 255, 0.2);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+    }
+
+    .refresh-modal .label {
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .quiet-banner {
+      background: rgba(79, 140, 255, 0.1);
+      border: 1px solid var(--accent);
+      color: #a8c7ff;
+      padding: 10px 14px;
+      border-radius: 8px;
+      margin-bottom: 16px;
+      display: none;
+    }
+
+    .quiet-banner.show {
+      display: block;
+    }
+
+    button {
+      background: var(--accent);
+      color: #fff;
+      border: 0;
+      border-radius: 6px;
+      padding: 6px 14px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+
+    button:hover {
+      filter: brightness(1.1);
+    }
+
+    button.ghost {
+      background: var(--panel-2);
+      color: var(--text);
+    }
+
+    main {
+      padding: 20px 24px;
+      max-width: 1280px;
+      margin: 0 auto;
+    }
+
+    .grid {
+      display: grid;
+      gap: clamp(8px, 0.9vw, 16px);
+    }
+
+    /* 三张周期卡固定三列：半屏分屏（约 640px 视口）下仍强制单行，不回落为多行 */
+    .cards {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      min-height: 118px;
+      box-sizing: border-box;
+      transition: border-color .2s ease;
+    }
+    .card:hover {
+      border-color: rgba(79, 140, 255, 0.25);
+    }
+
+    /* 提示卡（无数据时）横跨三列，避免被压成 1/3 宽 */
+    .card.span-all {
+      grid-column: 1 / -1;
+      display: block;
+      min-height: 0;
+    }
+    .card.span-all .label {
+      margin-bottom: 6px;
+    }
+    .card.span-all .wrap {
+      white-space: normal;
+      overflow: visible;
+      text-overflow: clip;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .card .label {
+      color: var(--muted);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      line-height: 1;
+      flex-shrink: 0;
+    }
+
+    .card .pct-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex: 1;
+      padding: 10px 0;
+    }
+
+    .card .pct {
+      font-size: clamp(22px, 2.6vw, 34px);
+      font-weight: 700;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.5px;
+    }
+
+    .bar {
+      height: 6px;
+      background: var(--panel-2);
+      border-radius: 3px;
+      position: relative;
+      flex-shrink: 0;
+      overflow: hidden;
+    }
+
+    .bar>i {
+      position: absolute;
+      top: 0;
+      left: 0;
+      height: 100%;
+      border-radius: 3px;
+      transition: width .25s ease;
+      background: var(--ok);
+    }
+
+    .bar.usage>i {
+      background: var(--ok);
+    }
+
+    /* 已过时间圆环 — 固定尺寸，不随进度位移 */
+    .elapsed-ring {
+      width: 36px;
+      height: 36px;
+      flex-shrink: 0;
+      transform: rotate(-90deg);
+    }
+    .elapsed-ring .ring-bg {
+      fill: none;
+      stroke: var(--panel-2);
+      stroke-width: 2.5;
+    }
+    .elapsed-ring .ring-fg {
+      fill: none;
+      stroke: var(--accent);
+      stroke-width: 2.5;
+      stroke-linecap: round;
+      transition: stroke-dasharray .3s ease;
+    }
+
+    .bar.warn>i {
+      background: var(--warn);
+    }
+
+    .bar.crit>i {
+      background: var(--crit);
+    }
+
+    .alerts {
+      margin-top: 16px;
+    }
+
+    .alert {
+      padding: 10px 14px;
+      border-radius: 8px;
+      margin-bottom: 8px;
+      background: rgba(248, 81, 73, 0.1);
+      border: 1px solid var(--crit);
+      color: #ffb4ae;
+      font-size: 13px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .alert .alert-close {
+      flex: none;
+      background: none;
+      border: none;
+      color: inherit;
+      opacity: 0.6;
+      cursor: pointer;
+      font-size: 16px;
+      line-height: 1;
+      padding: 0 2px;
+    }
+
+    .alert .alert-close:hover {
+      opacity: 1;
+    }
+
+    .alert.warn {
+      background: rgba(210, 153, 34, 0.1);
+      border-color: var(--warn);
+      color: #f0c674;
+    }
+
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      margin-top: 16px;
+    }
+
+    .panel h2 {
+      margin: 0 0 12px;
+      font-size: 15px;
+      font-weight: 600;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .chart-legend {
+      display: flex;
+      gap: 16px;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
+    .chart-legend-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      user-select: none;
+      font-size: 13px;
+      color: #e6edf3;
+    }
+    .chart-legend-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+    .chart-legend-item.active .chart-legend-dot {
+      opacity: 1;
+    }
+    .chart-legend-item.inactive .chart-legend-dot {
+      opacity: 0.3;
+    }
+    .chart-legend-item.inactive {
+      opacity: 0.5;
+    }
+
+    .chart-wrap {
+      position: relative;
+      height: 180px;
+    }
+
+    .offline-banner {
+      background: rgba(210, 153, 34, 0.12);
+      border: 1px solid var(--warn);
+      color: #f0c674;
+      padding: 10px 14px;
+      border-radius: 8px;
+      margin-bottom: 16px;
+      display: none;
+    }
+
+    .offline-banner.show {
+      display: block;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+
+    th,
+    td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    th {
+      color: var(--muted);
+      font-weight: 500;
+    }
+
+    .meta {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 8px;
+    }
+
+    .err {
+      color: #ffb4ae;
+      font-size: 12px;
+      margin-top: 8px;
+    }
+  </style>
+</head>
+
+<body>
+  <header>
+    <h1>Agent Plan 用量实时监控</h1>
+    <span class="pill"><span id="dot" class="dot"></span><span id="status-text">连接中…</span></span>
+    <button id="refresh">立即刷新</button>
+  </header>
+
+  <main>
+    <div id="quiet-banner" class="quiet-banner">
+      <span id="quiet-text"></span>
+    </div>
+
+    <div id="offline-banner" class="offline-banner">
+      网络中断或 arkcli 调用失败：当前展示的是本地缓存的最近一次数据，恢复后将自动续传。
+    </div>
+
+    <div class="grid cards" id="cards"></div>
+    <div class="alerts" id="alerts"></div>
+
+    <section class="panel">
+      <h2>
+        过去 24 小时用量趋势
+      </h2>
+      <div class="chart-legend" id="chart-legend"></div>
+      <div class="chart-wrap"><canvas id="chart"></canvas></div>
+    </section>
+
+    <section class="panel">
+      <h2>当前周期明细</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>周期</th>
+            <th>已用</th>
+            <th>总额</th>
+            <th>百分比</th>
+            <th>重置时间</th>
+          </tr>
+        </thead>
+        <tbody id="detail-body">
+        </tbody>
+      </table>
+      <div class="err" id="err"></div>
+    </section>
+  </main>
+
+  <div class="refresh-modal" id="refresh-modal">
+    <div class="box">
+      <div class="ring"></div>
+      <div class="label">刷新中…</div>
+    </div>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let chart = null;
+    let lastSnapshot = null;
+    let thresholds = { warn: 70, critical: 90 };
+    let schedConfig = { pollIntervalMs: 60000, quietHours: { enabled: true, start: 22, end: 7 } };
+    let lastPayload = null;
+
+    function fmtNum(n) {
+      if (n === null || n === undefined) return '—';
+      if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+      if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+      if (n >= 1e3) return (n / 1e3).toFixed(2) + 'K';
+      return String(n);
+    }
+    function fmtTime(iso) {
+      if (!iso) return '—';
+      const d = new Date(iso);
+      return d.toLocaleString('zh-CN', { hour12: false });
+    }
+    /** 卡片内使用的紧凑时间：省略年与秒，避免半屏 1/3 列宽下被省略号截断 */
+    function fmtTimeShort(iso) {
+      if (!iso) return '—';
+      const d = new Date(iso);
+      return d.toLocaleString('zh-CN', {
+        month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
+      });
+    }
+    function countdown(resetIso) {
+      if (!resetIso) return '';
+      const ms = new Date(resetIso).getTime() - Date.now();
+      if (ms <= 0) return '即将重置';
+      const h = Math.floor(ms / 3600000);
+      const m = Math.floor((ms % 3600000) / 60000);
+      if (h >= 24) return `重置倒计时 ${Math.floor(h / 24)}天${h % 24}小时`;
+      return `重置倒计时 ${h}小时${m}分`;
+    }
+
+    /**
+     * 根据 label 获取或创建卡片 DOM，返回缓存的元素引用以实现局部更新
+     */
+    const cardCache = new Map(); // label -> { root, labelEl, pctEl, barEl, fillEl, ringFgEl }
+    function getCardEl(label) {
+      if (cardCache.has(label)) return cardCache.get(label);
+      const root = document.createElement('div');
+      root.className = 'card';
+      root.innerHTML = `
+        <div class="label"></div>
+        <div class="pct-row">
+          <div class="pct"></div>
+          <svg class="elapsed-ring" viewBox="0 0 36 36">
+            <circle class="ring-bg" cx="18" cy="18" r="15.915"/>
+            <circle class="ring-fg" cx="18" cy="18" r="15.915"/>
+          </svg>
+        </div>
+        <div class="bar usage"><i></i></div>`;
+      const refs = {
+        root,
+        labelEl: root.querySelector('.label'),
+        pctEl: root.querySelector('.pct'),
+        barEl: root.querySelector('.bar.usage'),
+        fillEl: root.querySelector('.bar.usage > i'),
+        ringFgEl: root.querySelector('.ring-fg'),
+      };
+      cardCache.set(label, refs);
+      return refs;
+    }
+
+    /**
+     * 获取或创建明细表格行引用
+     */
+    const rowCache = new Map();
+    function getRowEl(label) {
+      if (rowCache.has(label)) return rowCache.get(label);
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td></td><td></td><td></td><td></td><td></td>`;
+      const tds = tr.querySelectorAll('td');
+      const refs = { root: tr, label: tds[0], used: tds[1], total: tds[2], pct: tds[3], reset: tds[4] };
+      rowCache.set(label, refs);
+      return refs;
+    }
+
+    /** 根据 label 推算周期总时长（ms），用于计算已过时间百分比 */
+    const PERIOD_DURATIONS = {
+      '5h': 5 * 3600000,
+      'weekly': 7 * 86400000,
+      'monthly': 30 * 86400000,
+    };
+
+    function calcElapsed(label, resetIso) {
+      const dur = PERIOD_DURATIONS[label];
+      if (!dur || !resetIso) return { pct: null, text: '' };
+      const resetMs = new Date(resetIso).getTime();
+      const now = Date.now();
+
+      // monthly 用 reset_at 往前推 31 天作为起点
+      let startMs;
+      if (label === 'monthly') {
+        startMs = resetMs - 31 * 86400000;
+      } else {
+        startMs = resetMs - dur;
+      }
+      // 若 now 落在周期起始之前，无法准确计算已过比例
+      if (now < startMs) return { pct: null, text: '' };
+      const elapsed = now - startMs;
+      const cycleLen = resetMs - startMs;
+      const pct = cycleLen > 0 ? Math.max(0, Math.min(100, (elapsed / cycleLen) * 100)) : 0;
+      const remaining = Math.max(0, resetMs - now);
+      const h = Math.floor(remaining / 3600000);
+      const m = Math.floor((remaining % 3600000) / 60000);
+      const text = h >= 24
+        ? `剩 ${Math.floor(h / 24)}天${h % 24}h`
+        : `剩 ${h}h${m}m`;
+      return { pct, text };
+    }
+
+    function renderSnapshot(payload) {
+      const snap = payload.snapshot;
+      lastSnapshot = snap;
+      thresholds = payload.thresholds || thresholds;
+      schedConfig = payload.config || schedConfig;
+
+      // 采样调度状态（阈值由服务端下发，前端不再提供编辑入口，但预警逻辑保留）
+      const q = schedConfig.quietHours || {};
+      const pad = (n) => String(n).padStart(2, '0');
+
+      const isQuiet = !!payload.quiet;
+      $('quiet-banner').classList.toggle('show', isQuiet);
+      if (isQuiet) {
+        $('quiet-text').textContent =
+          `静默窗口中（每日 ${pad(q.start)}:00 - 次日 ${pad(q.end)}:00）：定时采样已暂停，` +
+          `将于 ${fmtTime(payload.nextBoundary)} 自动恢复。点击「立即刷新」可手动强制拉取一次。`;
+      }
+
+      // 连接状态
+      const dot = $('dot');
+      dot.className = 'dot ' + (isQuiet ? 'quiet' : (payload.online ? 'online' : (payload.stale ? 'stale' : 'offline')));
+      $('status-text').textContent = isQuiet
+        ? '静默中'
+        : (payload.online ? '在线' : (payload.stale ? '离线（缓存数据）' : '离线'));
+      $('offline-banner').classList.toggle('show', !!payload.stale && !isQuiet);
+      $('err').textContent = payload.error ? ('错误: ' + payload.error) : '';
+
+      const cards = $('cards');
+      const detailBody = $('detail-body');
+
+      if (!snap) {
+        // 仅当没有内容时才写入提示，避免每次 null 时重建 DOM
+        if (!cards.querySelector('.card')) {
+          cards.innerHTML = '<div class="card span-all"><div class="label">暂无数据</div><div class="nums wrap">请确认 arkcli 已登录且订阅了 Agent Plan。</div></div>';
+        }
+        return;
+      }
+
+      // 卡片：按 label 对齐，局部更新文本与样式，不重建
+      const activeLabels = new Set();
+      const frag = document.createDocumentFragment();
+      snap.periods.forEach((p) => {
+        activeLabels.add(p.label);
+        const pct = p.percent ?? 0;
+        const cls = pct >= thresholds.critical ? 'crit' : (pct >= thresholds.warn ? 'warn' : '');
+        const refs = getCardEl(p.label);
+        refs.labelEl.textContent = `${p.label} 周期`;
+        refs.pctEl.textContent = `${pct.toFixed(1)}%`;
+        // 配额进度条
+        refs.barEl.className = 'bar usage ' + cls;
+        refs.fillEl.style.width = `${Math.min(100, pct)}%`;
+        refs.fillEl.style.display = pct > 0 ? '' : 'none';
+
+        // 已过时间：SVG 圆环
+        const elapsed = calcElapsed(p.label, p.reset_at);
+        const elapsedPct = (elapsed.pct !== null && elapsed.pct > 0) ? elapsed.pct : 0;
+        const circumference = 2 * Math.PI * 15.915;
+        // 极小比例时保留最小可见弧长，避免只剩一个孤立圆点
+        const MIN_VISIBLE_PCT = 2;
+        const drawPct = elapsedPct > 0 ? Math.max(elapsedPct, MIN_VISIBLE_PCT) : 0;
+        refs.ringFgEl.style.strokeDasharray = `${(drawPct / 100) * circumference} ${circumference}`;
+        refs.ringFgEl.style.opacity = elapsedPct > 0 ? '1' : '0';
+        if (!refs.root.parentNode) frag.appendChild(refs.root);
+      });
+      if (frag.childNodes.length) cards.appendChild(frag);
+      // 清除过期 label
+      for (const [label, refs] of cardCache) {
+        if (!activeLabels.has(label) && refs.root.parentNode) refs.root.parentNode.removeChild(refs.root);
+      }
+
+      // 明细表格：同样按 label 对齐
+      const rowFrag = document.createDocumentFragment();
+      const rowLabels = new Set();
+      snap.periods.forEach((p) => {
+        rowLabels.add(p.label);
+        const refs = getRowEl(p.label);
+        refs.label.textContent = p.label;
+        refs.used.textContent = fmtNum(p.used);
+        refs.total.textContent = fmtNum(p.total);
+        refs.pct.textContent = `${(p.percent ?? 0).toFixed(2)}%`;
+        refs.reset.textContent = fmtTime(p.reset_at);
+        if (!refs.root.parentNode) rowFrag.appendChild(refs.root);
+      });
+      if (rowFrag.childNodes.length) detailBody.appendChild(rowFrag);
+      for (const [label, refs] of rowCache) {
+        if (!rowLabels.has(label) && refs.root.parentNode) refs.root.parentNode.removeChild(refs.root);
+      }
+
+      // 预警：仅在集合变化时重写；已关闭的不再弹出
+      const dismissedAlerts = (renderSnapshot._dismissed = renderSnapshot._dismissed || new Set());
+      const activeAlerts = snap.periods
+        .map((p) => ({ p, pct: p.percent ?? 0 }))
+        .filter((x) => x.pct >= thresholds.warn && !dismissedAlerts.has(x.p.label))
+        .sort((a, b) => b.pct - a.pct);
+      const signature = activeAlerts.map(x => `${x.p.label}|${x.pct.toFixed(1)}`).join(',');
+      if (renderSnapshot._lastSig !== signature) {
+        renderSnapshot._lastSig = signature;
+        $('alerts').innerHTML = activeAlerts.map(({ p, pct }) => {
+          const level = pct >= thresholds.critical ? 'crit' : 'warn';
+          const text = pct >= thresholds.critical ? '严重' : '预警';
+          return `<div class="alert ${level}"><span>【${text}】${p.label} 周期已使用 ${pct.toFixed(1)}%（${fmtNum(p.used)}/${fmtNum(p.total)}），${countdown(p.reset_at)}。</span><button class="alert-close" aria-label="关闭">&times;</button></div>`;
+        }).join('');
+        $('alerts').querySelectorAll('.alert-close').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const label = btn.closest('.alert').querySelector('span').textContent.match(/(\S+) 周期/);
+            if (label) dismissedAlerts.add(label[1]);
+            btn.closest('.alert').remove();
+          });
+        });
+      }
+    }
+
+    function applyHistory(data) {
+      const points = data.points || [];
+      drawChart(points);
+    }
+
+    /* ---------------- 小时格式严格验证 ---------------- */
+    const HOUR_MS = 3600000;
+    // 白名单：0-24 整数 + 中文「点」。显式拒绝前导零(09点)、全角(９点)、正号(+9点)、
+    // 空格、小数(10.5点)、分钟(9:30点/9点30分)、错误后缀(点钟/时/小时/h/H)、
+    // 纯数字(9)、英文(9:00)、中文数字(九点)。
+    const STRICT_HOUR_RE = /^(?:0|[1-9]|1[0-9]|2[0-4])点$/;
+
+    // 严格解析「X点」→ 0-23 的整数（24 归一化为次日 0 点）。非法输入返回 null。
+    function parseStrictHour(input) {
+      if (typeof input !== 'string') return null;   // number 类型不豁免，必须带「点」后缀
+      if (!STRICT_HOUR_RE.test(input)) return null;
+      const raw = Number(input.slice(0, -1));
+      if (!Number.isInteger(raw) || raw < 0 || raw > 24) return null;
+      return { hour: raw === 24 ? 0 : raw, nextDay: raw === 24, text: input };
+    }
+
+    // 时间戳 → 「X点」。仅整点边界返回标签，非整点返回 undefined（Chart.js 据此隐藏刻度），
+    // 避免 09:23 被渲染为「9点」造成时间失真。
+    function formatHourLabel(ms) {
+      if (!Number.isInteger(ms) || ms % HOUR_MS !== 0) return undefined;
+      const label = new Date(ms).getHours() + '点';
+      return parseStrictHour(label) ? label : undefined;
+    }
+
+    function drawChart(points) {
+      // 固定 24 小时窗口：横轴按时间刻度线性铺开，缺采样不会被压缩成等距点
+      const data5h = points.map(p => ({ x: new Date(p.t).getTime(), y: p.periods.find(x => x.label === '5h')?.percent ?? null }));
+      const dataWeek = points.map(p => ({ x: new Date(p.t).getTime(), y: p.periods.find(x => x.label === 'weekly')?.percent ?? null }));
+      const dataMon = points.map(p => ({ x: new Date(p.t).getTime(), y: p.periods.find(x => x.label === 'monthly')?.percent ?? null }));
+      // 轴端点对齐到整点边界，保证每一根刻度都恰好落在整点上
+      const xMax = Math.ceil(Date.now() / HOUR_MS) * HOUR_MS;
+      const xMin = xMax - 86400000;
+
+      if (chart) {
+        // 增量更新：仅替换数据和轴范围，不重建 Canvas 上下文
+        chart.data.datasets[0].data = data5h;
+        chart.data.datasets[1].data = dataWeek;
+        chart.data.datasets[2].data = dataMon;
+        chart.options.scales.x.min = xMin;
+        chart.options.scales.x.max = xMax;
+        chart.update('none');
+        return;
+      }
+      const ctx = $('chart').getContext('2d');
+      chart = new Chart(ctx, {
+        type: 'line',
+        data: {
+          datasets: [
+            { label: '5h', data: data5h, borderColor: '#4f8cff', backgroundColor: 'rgba(79,140,255,0.14)', borderWidth: 2.4, fill: true, tension: 0.25, spanGaps: true, pointRadius: 0, pointHoverRadius: 4 },
+            { label: 'weekly', data: dataWeek, borderColor: '#3fb950', borderWidth: 1.6, tension: 0.25, spanGaps: true, pointRadius: 0, pointHoverRadius: 4 },
+            { label: 'monthly', data: dataMon, borderColor: '#d29922', borderWidth: 1.6, tension: 0.25, spanGaps: true, pointRadius: 0, pointHoverRadius: 4 },
+          ],
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          animation: false,
+          parsing: false,
+          interaction: { mode: 'index', intersect: false },
+          scales: {
+            y: {
+              min: 0, max: 100,
+              ticks: { color: '#8b98a5', callback: (v) => v + '%' },
+              grid: { color: '#2d3744' },
+              title: { display: true, text: '配额使用率', color: '#8b98a5' }
+            },
+            x: {
+              type: 'linear',
+              min: xMin, max: xMax,
+              ticks: {
+                color: '#8b98a5',
+                stepSize: HOUR_MS * 2,          // 固定 2 小时步长，刻度只落在整点
+                autoSkip: false,
+                callback: (v) => formatHourLabel(v)
+              },
+              grid: { color: 'transparent' }
+            }
+          },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              usePointStyle: true,
+              boxWidth: 10,
+              boxHeight: 10,
+              callbacks: {
+                title: (items) => new Date(items[0].parsed.x).toLocaleString('zh-CN', { hour12: false }),
+                label: (item) => `${item.dataset.label}: ${item.parsed.y === null ? '—' : item.parsed.y.toFixed(2) + '%'}`,
+                labelColor: (item) => ({ borderColor: 'transparent', backgroundColor: item.dataset.borderColor, borderWidth: 0, borderRadius: 6 })
+              }
+            }
+          }
+        }
+      });
+
+      // 自定义图例：圆圈勾选样式
+      const legendColors = ['#4f8cff', '#3fb950', '#d29922'];
+      const legendLabels = ['5h', 'weekly', 'monthly'];
+      const legendEl = $('chart-legend');
+      legendEl.innerHTML = legendLabels.map((label, i) =>
+        `<span class="chart-legend-item active" data-idx="${i}" style="color:${legendColors[i]}"><span class="chart-legend-dot" style="background:${legendColors[i]}"></span>${label}</span>`
+      ).join('');
+      legendEl.querySelectorAll('.chart-legend-item').forEach(item => {
+        item.addEventListener('click', () => {
+          const idx = +item.dataset.idx;
+          const meta = chart.getDatasetMeta(idx);
+          meta.hidden = !meta.hidden;
+          const isActive = !meta.hidden;
+          item.classList.toggle('active', isActive);
+          item.classList.toggle('inactive', !isActive);
+          chart.update('none');
+        });
+      });
+    }
+    const REFRESH_INTERVAL_MS = 60000;   // 固定 60 秒周期
+    const REFRESH_TIMEOUT_MS = 15000;    // 单次请求超时上限，防止弱网下无限挂起
+    const MAX_BACKOFF_MS = 300000;       // 连续失败退避上限 5 分钟
+
+    let refreshTimer = null;      // 下一次刷新的 setTimeout 句柄
+    let tickTimer = null;         // 每秒倒计时/倒计时重绘句柄
+    let inFlight = false;         // 互斥锁：单飞，避免弱网下请求堆叠
+    let paused = false;           // 页面隐藏或离线时暂停
+    let failStreak = 0;           // 连续失败次数，用于指数退避
+    let nextRefreshAt = 0;        // 下次刷新的时间戳，用于倒计时展示
+    let lastRefreshError = null;
+
+    function setRefreshState(state, text) {
+      // refresh-pill 已移除，状态反馈由刷新模态承担，此函数保留为空桩避免调用报错
+    }
+
+    /** 每秒重绘倒计时，不发起任何网络请求 */
+    function renderCountdownTick() {
+      if (paused || inFlight) return;
+      const left = Math.max(0, Math.ceil((nextRefreshAt - Date.now()) / 1000));
+      setRefreshState(lastRefreshError ? 'error' : 'idle',
+        lastRefreshError ? `刷新失败，${left}s 后重试` : `下次刷新 ${left}s`);
+    }
+
+    /** 带超时的 fetch：AbortController 保证弱网不会让请求悬挂 */
+    async function fetchWithTimeout(url, ms, init) {
+      const ac = new AbortController();
+      const t = setTimeout(() => ac.abort(), ms);
+      try {
+        const res = await fetch(url, { ...init, signal: ac.signal, cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return await res.json();
+      } finally {
+        clearTimeout(t);
+      }
+    }
+
+    /**
+     * 非阻塞刷新：全程 async + 单飞锁，不阻塞主线程与 UI 事件。
+     * 成功后重置退避；失败则指数退避（60s→120s→240s→上限 300s）。
+     * @param {'auto'|'manual'|'sse'|'resume'} trigger
+     */
+    async function refreshData(trigger = 'auto') {
+      if (inFlight) return;               // 上一轮未结束，本轮直接跳过，不排队
+      if (paused && trigger === 'auto') return;
+      inFlight = true;
+      setRefreshState('loading', trigger === 'manual' ? '手动刷新中…' : '刷新中…');
+      try {
+        // 并行拉取，互不阻塞；state 用于兜底 SSE 断线时的数据同步
+        const [state, hist] = await Promise.all([
+          fetchWithTimeout('/api/state', REFRESH_TIMEOUT_MS),
+          fetchWithTimeout('/api/history', REFRESH_TIMEOUT_MS),
+        ]);
+        lastPayload = state;
+        renderSnapshot(state);
+        applyHistory(hist);
+        failStreak = 0;
+        lastRefreshError = null;
+      } catch (e) {
+        // AbortError 与网络错误统一按失败计数，交由退避逻辑处理
+        failStreak += 1;
+        lastRefreshError = e.name === 'AbortError' ? '请求超时' : (e.message || '网络错误');
+        console.warn('[refresh] failed:', lastRefreshError, 'streak=', failStreak);
+      } finally {
+        inFlight = false;
+        scheduleNextRefresh();
+      }
+    }
+
+    /** 计算下一次刷新延迟：正常 60s，连续失败按 2^n 退避 */
+    function scheduleNextRefresh() {
+      if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
+      if (paused) return;
+      const delay = failStreak === 0
+        ? REFRESH_INTERVAL_MS
+        : Math.min(MAX_BACKOFF_MS, REFRESH_INTERVAL_MS * Math.pow(2, Math.min(failStreak, 3)));
+      nextRefreshAt = Date.now() + delay;
+      refreshTimer = setTimeout(() => refreshData('auto'), delay);
+      renderCountdownTick();
+    }
+
+    /** 暂停：页面隐藏或浏览器离线时释放定时器，停止一切网络与重绘开销 */
+    function pauseRefresh(reason) {
+      if (paused) return;
+      paused = true;
+      if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
+      if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+      setRefreshState('paused', reason === 'offline' ? '网络离线 · 已暂停刷新' : '页面非活动 · 已暂停刷新');
+    }
+
+    /** 恢复：立即补一次刷新，避免展示过期数据，再回到 60s 周期 */
+    function resumeRefresh() {
+      if (!paused) return;
+      paused = false;
+      failStreak = 0;
+      if (!tickTimer) tickTimer = setInterval(onSecondTick, 1000);
+      refreshData('resume');
+    }
+
+    /** 统一的秒级心跳：倒计时重绘 + 卡片倒计时刷新，替代原来的两个独立 interval */
+    function onSecondTick() {
+      renderCountdownTick();
+      // 每 30 秒重绘一次快照，仅更新本地倒计时文本，不触发网络请求
+      if (Date.now() - onSecondTick._lastRedraw >= 30000) {
+        onSecondTick._lastRedraw = Date.now();
+        if (lastPayload) renderSnapshot(lastPayload);
+      }
+    }
+    onSecondTick._lastRedraw = Date.now();
+
+    function connectSSE() {
+      const es = new EventSource('/api/stream');
+      es.onmessage = (e) => {
+        if (paused) return;   // 非活动状态下不做任何渲染，降低资源占用
+        try {
+          const msg = JSON.parse(e.data);
+          if (msg.type === 'snapshot') {
+            lastPayload = msg;
+            renderSnapshot(msg);
+          }
+        } catch (err) { console.error(err); }
+      };
+      es.onerror = () => {
+        // SSE 断线不影响自动刷新：轮询仍会按 60s 周期兜底拉取
+        $('dot').className = 'dot offline';
+        $('status-text').textContent = '重连中…';
+      };
+    }
+
+    // 页面可见性：切到后台立即暂停，切回前台立即补刷
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) pauseRefresh('hidden');
+      else resumeRefresh();
+    });
+    // 浏览器网络状态
+    window.addEventListener('offline', () => pauseRefresh('offline'));
+    window.addEventListener('online', () => resumeRefresh());
+    // 卸载/进入 bfcache 时释放定时器
+    window.addEventListener('pagehide', () => pauseRefresh('hidden'));
+    // 从 bfcache 恢复时 visibilitychange 不保证触发，需显式恢复
+    window.addEventListener('pageshow', () => { if (!document.hidden) resumeRefresh(); });
+
+    $('refresh').addEventListener('click', async () => {
+      const modal = $('refresh-modal');
+      modal.classList.add('show');
+      try {
+        await fetchWithTimeout('/api/refresh', REFRESH_TIMEOUT_MS, { method: 'POST' }).catch(() => null);
+      } catch { /* 忽略：下一步的 refreshData 会反映真实状态 */ }
+      await refreshData('manual');
+      modal.classList.remove('show');
+    });
+
+    // 启动：SSE 实时推送 + 60s 自动周期性刷新兜底，秒级心跳负责倒计时展示
+    connectSSE();
+    tickTimer = setInterval(onSecondTick, 1000);
+    refreshData('auto');
+  </script>
+</body>
+
+</html>

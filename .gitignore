@@ -1,0 +1,25 @@
+# ---- 运行时数据（含账号标识与真实用量，禁止入库）----
+cache.json
+history.json
+maintenance.log
+config-changes.log
+
+# ---- 本地配置（含个人阈值与静默窗口，按需自行拷贝 config.example.json）----
+config.json
+
+# ---- 临时探针与一次性验证脚本 ----
+_probe_shell.js
+_verify.js
+_verify_hist.js
+_v*.js
+
+# ---- 备份 ----
+*.bak
+*.bak-*
+
+# ---- 依赖与系统垃圾 ----
+node_modules/
+npm-debug.log*
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,26 @@
+{
+  "name": "agent-plan-monitor",
+  "version": "1.0.0",
+  "description": "Zero-dependency local dashboard for monitoring Volcengine Ark Agent Plan quota usage (5h / weekly / monthly) with SSE push, threshold alerts and history charts.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "preflight": "node preflight.js"
+  },
+  "keywords": [
+    "volcengine",
+    "ark",
+    "arkcli",
+    "agent-plan",
+    "quota",
+    "monitor",
+    "dashboard",
+    "sse"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {},
+  "private": false
+}
