@@ -1,4 +1,3 @@
-![Uploading image.png…]()
 # Agent Plan 用量监控
 
 一个零依赖的本地 Web 监控面板，实时展示火山方舟（Volcengine Ark）**Agent Plan** 套餐的 5 小时 / 周 / 月三个维度用量，支持阈值告警、历史曲线、静默窗口与每周维护重置。
