@@ -3,6 +3,7 @@ cache.json
 history.json
 maintenance.log
 config-changes.log
+logs/
 
 # ---- 本地配置（含个人阈值与静默窗口，按需自行拷贝 config.example.json）----
 config.json

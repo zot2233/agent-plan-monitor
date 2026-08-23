@@ -2,7 +2,7 @@
 
 一个零依赖的本地 Web 监控面板，实时展示火山方舟（Volcengine Ark）**Agent Plan** 套餐的 5 小时 / 周 / 月三个维度用量，支持阈值告警、历史曲线、静默窗口与每周维护重置。
 
-后端为单文件 Node.js 原生 `http` 服务（无框架、无 `node_modules`），前端为单文件 HTML + Chart.js（CDN 引入）。
+后端为单文件 Node.js 原生 `http` 服务（无框架、无 `node_modules`），前端为单文件 HTML + 本地托管的 Chart.js 4.4.1（vendored，默认离线可用，副本缺失时自动回退 CDN）。
 
 ![Agent Plan 用量实时监控面板](docs/screenshot.png)
 
@@ -125,6 +125,7 @@ node ark-wrapper.js chat --model doubao-seed-1-6 --prompt "hello"
 | --- | --- |
 | `server.js` | 服务主体：轮询调度、SSE、路由、持久化 |
 | `index.html` | 单页前端（深色主题 + Chart.js 4.4.1） |
+| `chart.umd.min.js` | Chart.js 4.4.1 UMD 本地副本（vendored，MIT，见「第三方库」） |
 | `preflight.js` | 启动前登录态预检 |
 | `start-monitor.ps1` | 推荐启动入口 |
 | `ark-wrapper.js` | arkcli 透明包装 + usage 上报 |
@@ -133,6 +134,30 @@ node ark-wrapper.js chat --model doubao-seed-1-6 --prompt "hello"
 | `bugfix-technical-doc.md` | 缺陷分析与修复技术文档 |
 
 以下为运行时产物，已在 `.gitignore` 中排除：`cache.json`、`history.json`、`config.json`、`maintenance.log`、`config-changes.log`。
+
+## 第三方库
+
+运行时 **无 npm 依赖**（`dependencies` 为空，不需要 `npm install`）。唯一的第三方库是前端图表库，以 vendored 方式随仓库分发：
+
+| 项 | 值 |
+| --- | --- |
+| 名称 | Chart.js |
+| 版本 | 4.4.1 |
+| 文件 | `chart.umd.min.js`（205,399 字节） |
+| SHA-256 | `d2af8974e95271638772e9e9524db5b9a6f58d6ec2d5d781400447b4a31c681e` |
+| 上游来源 | `https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js` |
+| 许可 | MIT（与本项目一致，可直接分发） |
+| 交付路由 | `GET /chart.umd.min.js`，白名单静态路由，`ETag` + `immutable` 长缓存 |
+| 缺失降级 | 本地副本不存在时服务端返回 404，前端 `document.write` 自动回退上游 CDN |
+
+校验本地副本完整性：
+
+```powershell
+(Get-FileHash 'chart.umd.min.js' -Algorithm SHA256).Hash.ToLower()
+# 应输出 d2af8974e95271638772e9e9524db5b9a6f58d6ec2d5d781400447b4a31c681e
+```
+
+升级版本时需同步三处：`chart.umd.min.js` 文件本身、`index.html` 中 CDN 回退地址的版本号、本表的版本与哈希。
 
 ## License
 

@@ -24,6 +24,7 @@ const fs = require('fs');
 const path = require('path');
 const url = require('url');
 const os = require('os');
+const crypto = require('crypto');
 
 const PORT = parseInt(process.env.PORT || '8787', 10);
 const PRODUCT = process.env.APM_PRODUCT || 'agent-plan'; // 个人版 Agent Plan
@@ -204,7 +205,9 @@ function loadCache() {
     const c = JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8'));
     latestSnapshot = c.snapshot;
     lastFetchAt = c.fetchedAt;
-    lastFetchOk = true;
+    // 注意：此处不置 lastFetchOk=true。缓存命中≠最近一次拉取成功；
+    // lastFetchOk 由启动时的 fetchOnce() 在真正成功后置位，
+    // 否则重启后 health 的 ok/stale 会把陈旧缓存误报为新鲜数据。
     console.log('[cache] loaded snapshot from', new Date(lastFetchAt).toLocaleString());
   } catch {
     /* 无缓存 */
@@ -589,7 +592,9 @@ async function buildHealth(opts = {}) {
       lastFetchAt,
       lastFetchError,
       stale: !dataFresh,
-      snapshotAt: latestSnapshot ? latestSnapshot.t || null : null,
+      // 快照对象的字段是 fetchedAt（见 fetchOnce 构造），历史条目才用 .t；
+      // 旧代码读 .t 导致 /api/health 的 snapshotAt 恒为 null。
+      snapshotAt: latestSnapshot ? (latestSnapshot.fetchedAt || null) : null,
       historyPoints: history.length,
       liveRequests: liveCounter.requests,
     },
@@ -821,6 +826,23 @@ async function route(req, res) {
     return sendJson(res, result.ok ? 200 : 500, result);
   }
 
+  // 本地静态资源（白名单，防路径穿越）。缺失时返回 404，前端会回退 CDN。
+  if (STATIC_ASSETS[p] && (req.method === 'GET' || req.method === 'HEAD')) {
+    const asset = STATIC_ASSETS[p];
+    if (!asset.body) return sendJson(res, 404, { error: 'asset not available' });
+    if (req.headers['if-none-match'] === asset.etag) {
+      res.writeHead(304, { ETag: asset.etag });
+      return res.end();
+    }
+    res.writeHead(200, {
+      'Content-Type': asset.type,
+      'Content-Length': asset.body.length,
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      ETag: asset.etag,
+    });
+    return res.end(req.method === 'HEAD' ? undefined : asset.body);
+  }
+
   if (p === '/' || p === '/index.html') {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     return res.end(FRONTEND_HTML);
@@ -831,6 +853,31 @@ async function route(req, res) {
 
 /* ---------------- 前端页面 ---------------- */
 const FRONTEND_HTML = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+
+/**
+ * 静态资源白名单：仅暴露显式登记的文件，键为请求路径，不做任何拼接，
+ * 从根上排除 ../ 路径穿越。启动时一次性读入内存，与 FRONTEND_HTML 一致；
+ * 读取失败仅记日志并置 body=null，不阻断服务启动。
+ */
+const STATIC_ASSETS = (() => {
+  const list = [{ route: '/chart.umd.min.js', file: 'chart.umd.min.js', type: 'application/javascript; charset=utf-8' }];
+  const map = {};
+  for (const item of list) {
+    try {
+      const body = fs.readFileSync(path.join(__dirname, item.file));
+      map[item.route] = {
+        body,
+        type: item.type,
+        etag: '"' + crypto.createHash('sha256').update(body).digest('hex').slice(0, 16) + '"',
+      };
+    } catch (e) {
+      console.warn('[static] 资源缺失，前端将回退 CDN:', item.file, e.code || e.message);
+      map[item.route] = { body: null, type: item.type, etag: '""' };
+    }
+  }
+  return map;
+})();
+
 
 /* ---------------- 采样调度 ---------------- */
 let pollTimer = null;
@@ -862,15 +909,15 @@ function scheduleQuietBoundary() {
   }
   quietBoundaryTimer = setTimeout(() => {
     quietLogged = false;
-    const wasQuiet = isQuietNow();
-    // 边界时刻状态翻转
-    const nowQuiet = !wasQuiet;
+    // 以触发时刻的真实状态判定方向。旧实现假设「必然翻转」（nowQuiet=!wasQuiet），
+    // 定时器若因进程挂起等原因大幅晚点，wasQuiet 已是新状态，会判反方向。
+    const nowQuiet = isQuietNow();
     console.log(
       `[quiet] ${nowQuiet ? '进入' : '退出'}静默窗口（${config.quietHours.start}:00-${config.quietHours.end}:00）`
     );
     broadcast(buildPayload());
     if (!nowQuiet) fetchOnce(); // 恢复采样时立刻补一次
-    scheduleQuietBoundary();
+    scheduleQuietBoundary(); // 若早触发（边界未到），nextBoundary 仍指向同一时刻，将以极小延迟重排自愈
   }, delay);
   console.log(
     `[quiet] next boundary scheduled at ${new Date(boundary).toLocaleString('zh-CN', { hour12: false })} (${Math.round(delay / 1000)}s later)`

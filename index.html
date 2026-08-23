@@ -5,7 +5,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Agent Plan 用量监控</title>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="chart.umd.min.js"></script>
+  <script>
+    // 本地副本加载失败时（如文件缺失）回退 CDN；正常情况下零外网依赖
+    if (!window.Chart) {
+      document.write('<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"><\/script>');
+    }
+  </script>
   <style>
     :root {
       --bg: #0f1419;
@@ -644,10 +650,15 @@
       if (!snap) {
         // 仅当没有内容时才写入提示，避免每次 null 时重建 DOM
         if (!cards.querySelector('.card')) {
-          cards.innerHTML = '<div class="card span-all"><div class="label">暂无数据</div><div class="nums wrap">请确认 arkcli 已登录且订阅了 Agent Plan。</div></div>';
+          cards.innerHTML = '<div class="card span-all" id="empty-card"><div class="label">暂无数据</div><div class="nums wrap">请确认 arkcli 已登录且订阅了 Agent Plan。</div></div>';
         }
         return;
       }
+
+      // 真实数据到达：移除可能残留的「暂无数据」占位卡。
+      // 占位卡不在 cardCache 中，下方清理循环只遍历缓存条目，永远不会删除它。
+      const emptyCard = document.getElementById('empty-card');
+      if (emptyCard) emptyCard.remove();
 
       // 卡片：按 label 对齐，局部更新文本与样式，不重建
       const activeLabels = new Set();
@@ -711,12 +722,14 @@
         $('alerts').innerHTML = activeAlerts.map(({ p, pct }) => {
           const level = pct >= thresholds.critical ? 'crit' : 'warn';
           const text = pct >= thresholds.critical ? '严重' : '预警';
-          return `<div class="alert ${level}"><span>【${text}】${p.label} 周期已使用 ${pct.toFixed(1)}%（${fmtNum(p.used)}/${fmtNum(p.total)}），${countdown(p.reset_at)}。</span><button class="alert-close" aria-label="关闭">&times;</button></div>`;
+          return `<div class="alert ${level}" data-label="${p.label}"><span>【${text}】${p.label} 周期已使用 ${pct.toFixed(1)}%（${fmtNum(p.used)}/${fmtNum(p.total)}），${countdown(p.reset_at)}。</span><button class="alert-close" aria-label="关闭">&times;</button></div>`;
         }).join('');
         $('alerts').querySelectorAll('.alert-close').forEach(btn => {
           btn.addEventListener('click', () => {
-            const label = btn.closest('.alert').querySelector('span').textContent.match(/(\S+) 周期/);
-            if (label) dismissedAlerts.add(label[1]);
+            // 直接读取渲染时写入的 data-label；旧实现用 /(\S+) 周期/ 解析文本，
+            // 会被「【预警】前缀吞掉标签（捕获到「【预警】weekly」），导致关闭后预警重现。
+            const label = btn.closest('.alert').dataset.label;
+            if (label) dismissedAlerts.add(label);
             btn.closest('.alert').remove();
           });
         });
@@ -845,24 +858,13 @@
     const MAX_BACKOFF_MS = 300000;       // 连续失败退避上限 5 分钟
 
     let refreshTimer = null;      // 下一次刷新的 setTimeout 句柄
-    let tickTimer = null;         // 每秒倒计时/倒计时重绘句柄
+    let tickTimer = null;         // 每秒心跳句柄（驱动 30s 快照本地重绘）
     let inFlight = false;         // 互斥锁：单飞，避免弱网下请求堆叠
+    let flightDone = Promise.resolve(); // 在途轮次的完成信号：手动/恢复触发在锁上等待而非闪退
     let paused = false;           // 页面隐藏或离线时暂停
     let failStreak = 0;           // 连续失败次数，用于指数退避
     let nextRefreshAt = 0;        // 下次刷新的时间戳，用于倒计时展示
     let lastRefreshError = null;
-
-    function setRefreshState(state, text) {
-      // refresh-pill 已移除，状态反馈由刷新模态承担，此函数保留为空桩避免调用报错
-    }
-
-    /** 每秒重绘倒计时，不发起任何网络请求 */
-    function renderCountdownTick() {
-      if (paused || inFlight) return;
-      const left = Math.max(0, Math.ceil((nextRefreshAt - Date.now()) / 1000));
-      setRefreshState(lastRefreshError ? 'error' : 'idle',
-        lastRefreshError ? `刷新失败，${left}s 后重试` : `下次刷新 ${left}s`);
-    }
 
     /** 带超时的 fetch：AbortController 保证弱网不会让请求悬挂 */
     async function fetchWithTimeout(url, ms, init) {
@@ -883,30 +885,39 @@
      * @param {'auto'|'manual'|'sse'|'resume'} trigger
      */
     async function refreshData(trigger = 'auto') {
-      if (inFlight) return;               // 上一轮未结束，本轮直接跳过，不排队
+      if (inFlight) {
+        // 手动/恢复触发：等待在途一轮结束后真正执行一次刷新。
+        // 旧实现直接 return，导致请求在途时点「立即刷新」模态闪关且无任何效果。
+        if (trigger === 'auto' || trigger === 'sse') return;
+        await flightDone.catch(() => {});
+        if (!inFlight) return refreshData(trigger);
+        return;
+      }
       if (paused && trigger === 'auto') return;
       inFlight = true;
-      setRefreshState('loading', trigger === 'manual' ? '手动刷新中…' : '刷新中…');
-      try {
-        // 并行拉取，互不阻塞；state 用于兜底 SSE 断线时的数据同步
-        const [state, hist] = await Promise.all([
-          fetchWithTimeout('/api/state', REFRESH_TIMEOUT_MS),
-          fetchWithTimeout('/api/history', REFRESH_TIMEOUT_MS),
-        ]);
-        lastPayload = state;
-        renderSnapshot(state);
-        applyHistory(hist);
-        failStreak = 0;
-        lastRefreshError = null;
-      } catch (e) {
-        // AbortError 与网络错误统一按失败计数，交由退避逻辑处理
-        failStreak += 1;
-        lastRefreshError = e.name === 'AbortError' ? '请求超时' : (e.message || '网络错误');
-        console.warn('[refresh] failed:', lastRefreshError, 'streak=', failStreak);
-      } finally {
-        inFlight = false;
-        scheduleNextRefresh();
-      }
+      flightDone = (async () => {
+        try {
+          // 并行拉取，互不阻塞；state 用于兜底 SSE 断线时的数据同步
+          const [state, hist] = await Promise.all([
+            fetchWithTimeout('/api/state', REFRESH_TIMEOUT_MS),
+            fetchWithTimeout('/api/history', REFRESH_TIMEOUT_MS),
+          ]);
+          lastPayload = state;
+          renderSnapshot(state);
+          applyHistory(hist);
+          failStreak = 0;
+          lastRefreshError = null;
+        } catch (e) {
+          // AbortError 与网络错误统一按失败计数，交由退避逻辑处理
+          failStreak += 1;
+          lastRefreshError = e.name === 'AbortError' ? '请求超时' : (e.message || '网络错误');
+          console.warn('[refresh] failed:', lastRefreshError, 'streak=', failStreak);
+        } finally {
+          inFlight = false;
+          scheduleNextRefresh();
+        }
+      })();
+      return flightDone;
     }
 
     /** 计算下一次刷新延迟：正常 60s，连续失败按 2^n 退避 */
@@ -918,7 +929,6 @@
         : Math.min(MAX_BACKOFF_MS, REFRESH_INTERVAL_MS * Math.pow(2, Math.min(failStreak, 3)));
       nextRefreshAt = Date.now() + delay;
       refreshTimer = setTimeout(() => refreshData('auto'), delay);
-      renderCountdownTick();
     }
 
     /** 暂停：页面隐藏或浏览器离线时释放定时器，停止一切网络与重绘开销 */
@@ -927,7 +937,6 @@
       paused = true;
       if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
       if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
-      setRefreshState('paused', reason === 'offline' ? '网络离线 · 已暂停刷新' : '页面非活动 · 已暂停刷新');
     }
 
     /** 恢复：立即补一次刷新，避免展示过期数据，再回到 60s 周期 */
@@ -939,9 +948,8 @@
       refreshData('resume');
     }
 
-    /** 统一的秒级心跳：倒计时重绘 + 卡片倒计时刷新，替代原来的两个独立 interval */
+    /** 统一的秒级心跳：每 30 秒重绘一次快照，仅更新本地倒计时文本，不触发网络请求 */
     function onSecondTick() {
-      renderCountdownTick();
       // 每 30 秒重绘一次快照，仅更新本地倒计时文本，不触发网络请求
       if (Date.now() - onSecondTick._lastRedraw >= 30000) {
         onSecondTick._lastRedraw = Date.now();

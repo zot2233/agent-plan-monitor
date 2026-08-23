@@ -22,5 +22,17 @@
     "node": ">=18"
   },
   "dependencies": {},
+  "vendoredLibraries": [
+    {
+      "name": "chart.js",
+      "version": "4.4.1",
+      "file": "chart.umd.min.js",
+      "license": "MIT",
+      "source": "https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js",
+      "sha256": "d2af8974e95271638772e9e9524db5b9a6f58d6ec2d5d781400447b4a31c681e",
+      "bytes": 205399,
+      "note": "浏览器端 UMD 构建，由 server.js 静态路由交付；非 Node 运行时依赖，无需 npm install"
+    }
+  ],
   "private": false
 }
