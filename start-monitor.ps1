@@ -12,6 +12,24 @@ $env:HOME        = 'D:\arkcli-home'
 # 供 server.js 内 callArkcli 显式使用，与上面两项保持一致
 $env:ARKCLI_HOME = 'D:\arkcli-home'
 
+# ---- 1.5) Hardened arkcli resolution for Task Scheduler / SYSTEM contexts --
+# SYSTEM environments lack the user's npm global dir in PATH, so where.exe
+# fails and callers fall back to a bare 'arkcli.cmd'. Primary fix: pin
+# ARKCLI_PATH to the native exe (honored by server.js/preflight.js/ark-wrapper.js).
+# Fallback: prepend that dir to PATH so where.exe still resolves.
+$candidates = @('C:\Users\HP\AppData\Roaming\npm', (Join-Path $env:APPDATA 'npm')) | Select-Object -Unique
+foreach ($cand in $candidates) {
+    if (-not (Test-Path (Join-Path $cand 'arkcli.cmd'))) { continue }
+    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
+    $exe = Join-Path $cand ("node_modules\@volcengine\ark-cli\bin\arkcli-windows-$arch.exe")
+    if (Test-Path $exe) { $env:ARKCLI_PATH = $exe }
+    $norm = $cand.TrimEnd('\')
+    $alreadyIn = @(($env:PATH -split ';') | ForEach-Object { $_.TrimEnd('\') }) -contains $norm
+    if (-not $alreadyIn) { $env:PATH = "$cand;$env:PATH" }
+    Write-Host "[start] arkcli resolution dir = $cand (ARKCLI_PATH=$(if ($env:ARKCLI_PATH) { 'set' } else { 'unset' }))"
+    break
+}
+
 # ---- 2) 端口（未显式指定时用默认 8787）------------------------------------
 if ([string]::IsNullOrEmpty($env:PORT)) { $env:PORT = '8787' }
 
